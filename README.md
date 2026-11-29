@@ -292,6 +292,34 @@ curl -x socks5://myuser:mypass@localhost:8080 https://cloudflare.com/cdn-cgi/tra
 > [!NOTE]
 > For now only one `user:pass` is supported.
 
+#### Custom DNS for SOCKS5 destinations
+
+Use `--dns-server` to resolve SOCKS5 destination hostnames through a DNS server inside the WARP tunnel. It accepts an IP address, a server hostname, or a DNS-over-HTTPS URL. An IP address or hostname uses ordinary DNS on port 53 by default. Add a port to use a different one.
+
+```shell
+./usque socks --bind 127.0.0.1 --dns-server 9.9.9.9
+./usque socks --bind 127.0.0.1 --dns-server dns.google
+./usque socks --bind 127.0.0.1 --dns-server https://dns.google/dns-query
+```
+
+Use `--internal-dns-config` to apply the custom resolver to a subset of names. For example, save these rules as `dns-scope.json`.
+
+```json
+{
+  "address": "192.0.2.53",
+  "domains": ["git.example.net"],
+  "suffixes": ["corp.example.net"]
+}
+```
+
+```shell
+./usque socks --bind 127.0.0.1 \
+  --dns-server https://dns.example.net/dns-query \
+  --internal-dns-config dns-scope.json
+```
+
+`domains` matches exact names. `suffixes` matches the name itself and its subdomains. Requests outside this scope follow the usual DNS settings. The optional `address` field is the IP used to connect to the DoH server while TLS still verifies the hostname from the URL. The JSON file can also set the server in its `endpoint` field. An explicit `--dns-server` takes precedence.
+
 ### HTTP Proxy Mode (easy, cross-platform)
 
 > [!TIP]

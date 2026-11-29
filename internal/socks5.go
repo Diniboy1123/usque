@@ -16,12 +16,13 @@ import (
 
 // SOCKS5Config holds listen address, auth, tunnel dialers, and timeouts for [SOCKS5Server].
 type SOCKS5Config struct {
-	Addr     string
-	Username string
-	Password string
-	Resolver *TunnelDNSResolver
-	TunNet   *netstack.Net
-	DialTCP  func(ctx context.Context, network, address string) (net.Conn, error)
+	Addr        string
+	Username    string
+	Password    string
+	Resolver    *TunnelDNSResolver
+	InternalDNS *InternalDNS
+	TunNet      *netstack.Net
+	DialTCP     func(ctx context.Context, network, address string) (net.Conn, error)
 	// ListenUDP opens an upstream UDP socket for network "udp4" or "udp6". Defaults to TunNet.
 	ListenUDP  func(ctx context.Context, network string) (net.PacketConn, error)
 	TCPOnly    bool
@@ -180,6 +181,13 @@ func logSOCKSError(stage string, addr net.Addr, err error) {
 func (s *SOCKS5Server) dialTCP(network, _, raddr string) (net.Conn, error) {
 	if s.cfg.DialTCP != nil {
 		return s.cfg.DialTCP(context.Background(), network, raddr)
+	}
+	if s.cfg.InternalDNS != nil {
+		resolved, err := s.cfg.InternalDNS.ResolveAddress(context.Background(), raddr)
+		if err != nil {
+			return nil, err
+		}
+		raddr = resolved
 	}
 	// Default (tunnel DNS): one netstack lookup + dial, same as the old things-go WithDial path.
 	if s.cfg.Resolver.TunNet != nil {
