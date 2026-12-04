@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"math/big"
 	"net"
@@ -154,19 +155,18 @@ func DefaultQuicConfig(keepalivePeriod time.Duration, initialPacketSize uint16) 
 //   - int: The remote port.
 //   - error: An error if parsing fails.
 func parsePortMapping(port string) (bindAddress string, localPort int, remoteHost string, remotePort int, err error) {
-	parts := strings.Split(port, ":")
-
-	// Handle IPv6 addresses (which are enclosed in brackets)
-	if len(parts) >= 4 && strings.HasPrefix(parts[0], "[") && strings.Contains(parts[0], "]") {
-		bindAddress = parts[0]
-		parts = parts[1:] // Shift parts forward
-	} else if len(parts) == 3 {
+	parts, err := splitPortMapping(port)
+	invalidPortError := errors.New("invalid port mapping format (expected format: [bind_address:]local_port:remote_host:remote_port)")
+	if err != nil {
+		return "", 0, "", 0, invalidPortError
+	}
+	if len(parts) == 3 {
 		bindAddress = "localhost" // Default to localhost
 	} else if len(parts) == 4 {
 		bindAddress = parts[0]
 		parts = parts[1:] // Shift forward
 	} else {
-		return "", 0, "", 0, errors.New("invalid port mapping format (expected format: [bind_address:]local_port:remote_host:remote_port)")
+		return "", 0, "", 0, invalidPortError
 	}
 
 	// Parse local port
@@ -187,11 +187,6 @@ func parsePortMapping(port string) (bindAddress string, localPort int, remoteHos
 		return "", 0, "", 0, errors.New("invalid remote port")
 	}
 
-	// If bindAddress is an IPv6 address, remove brackets for proper binding
-	if strings.HasPrefix(bindAddress, "[") && strings.HasSuffix(bindAddress, "]") {
-		bindAddress = strings.Trim(bindAddress, "[]")
-	}
-
 	// Convert "localhost" or hostnames to actual addresses
 	if bindAddress == "*" {
 		bindAddress = "0.0.0.0" // Allow all interfaces
@@ -209,6 +204,39 @@ func parsePortMapping(port string) (bindAddress string, localPort int, remoteHos
 	}
 
 	return bindAddress, localPort, remoteHost, remotePort, nil
+}
+
+func splitPortMapping(s string) ([]string, error) {
+	var parts []string
+	for len(s) > 0 {
+		// Handle IPv6
+		if strings.HasPrefix(s, "[") {
+			end := strings.IndexByte(s, ']')
+			if end == -1 {
+				return nil, fmt.Errorf("unclosed '[' in %q", s)
+			}
+			parts = append(parts, s[1:end]) // host without brackets
+			s = s[end+1:]
+			if len(s) > 0 {
+				if !strings.HasPrefix(s, ":") {
+					return nil, fmt.Errorf("expected ':' after ']' in %q", s)
+				}
+				s = s[1:]
+			}
+			continue
+		}
+
+		// Handle non-bracket inputs
+		head, rest, found := strings.Cut(s, ":")
+		parts = append(parts, head)
+		if !found {
+			break
+		} else if len(rest) == 0 {
+			return nil, errors.New("extra trailing colon detected")
+		}
+		s = rest
+	}
+	return parts, nil
 }
 
 // ParsePortMapping parses a port mapping string into a structured PortMapping.
@@ -244,7 +272,7 @@ func ParsePortMapping(port string) (PortMapping, error) {
 //   - string: The resolved IP address.
 //   - error:  An error if resolution fails.
 func resolveBindAddress(addr string) (string, error) {
-	tcpAddr, err := net.ResolveTCPAddr("tcp", addr+":0") // Resolve the address
+	tcpAddr, err := net.ResolveTCPAddr("tcp", net.JoinHostPort(addr, "0")) // Resolve the address
 	if err != nil {
 		return "", err
 	}
