@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	connectip "github.com/Diniboy1123/connect-ip-go"
 	"github.com/quic-go/quic-go"
@@ -239,6 +240,9 @@ func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI
 
 	if proxyURL == nil {
 		transport := &http2.Transport{
+			// Each reconnect builds a new client; without this the previous connection
+			// stays open (kept alive by the server) after its tunnel stream ends.
+			IdleConnTimeout: 30 * time.Second,
 			DialTLSContext: func(ctx context.Context, network, _ string, _ *tls.Config) (net.Conn, error) {
 				dialer := &net.Dialer{}
 				conn, err := dialer.DialContext(ctx, network, endpoint.String())
@@ -265,6 +269,7 @@ func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI
 		Proxy:              http.ProxyFromEnvironment,
 		ForceAttemptHTTP2:  true,
 		DisableCompression: true,
+		IdleConnTimeout:    30 * time.Second,
 		TLSClientConfig:    tlsConfig,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if addr == originAuthority {
