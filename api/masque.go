@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	connectip "github.com/Diniboy1123/connect-ip-go"
 	"github.com/quic-go/quic-go"
@@ -101,12 +102,12 @@ func PrepareTlsConfig(privKey *ecdsa.PrivateKey, peerPubKey *ecdsa.PublicKey, ce
 //   - useHTTP2: bool - When true, connect over TCP+TLS/HTTP2 instead of QUIC/HTTP3.
 //
 // Returns:
-//   - *net.UDPConn: The UDP connection used for the QUIC session (nil in HTTP/2 mode).
-//   - *http3.Transport: The HTTP/3 transport (nil in HTTP/2 mode).
+//   - func(): Releases all underlying network resources (QUIC session, UDP socket or
+//     HTTP/2 TCP connections). Must be called after the tunnel is done.
 //   - *connectip.Conn: The Connect-IP connection instance.
 //   - *http.Response: The response from the Connect-IP handshake.
 //   - error: An error if the connection setup fails.
-func ConnectTunnel(ctx context.Context, tlsConfig *tls.Config, quicConfig *quic.Config, connectUri string, endpoint net.Addr, useHTTP2 bool) (*net.UDPConn, *http3.Transport, *connectip.Conn, *http.Response, error) {
+func ConnectTunnel(ctx context.Context, tlsConfig *tls.Config, quicConfig *quic.Config, connectUri string, endpoint net.Addr, useHTTP2 bool) (func(), *connectip.Conn, *http.Response, error) {
 	template := uritemplate.MustNew(connectUri)
 	additionalHeaders := http.Header{
 		"User-Agent": []string{""},
@@ -115,7 +116,7 @@ func ConnectTunnel(ctx context.Context, tlsConfig *tls.Config, quicConfig *quic.
 	if useHTTP2 {
 		h2Endpoint, ok := endpoint.(*net.TCPAddr)
 		if !ok || h2Endpoint == nil {
-			return nil, nil, nil, nil, errors.New("missing HTTP/2 TCP endpoint")
+			return nil, nil, nil, errors.New("missing HTTP/2 TCP endpoint")
 		}
 
 		h2Headers := additionalHeaders.Clone()
@@ -123,44 +124,45 @@ func ConnectTunnel(ctx context.Context, tlsConfig *tls.Config, quicConfig *quic.
 		// TODO: support PQC
 		h2Headers.Set("pq-enabled", "false")
 
-		h2Client, err := newHTTP2Client(tlsConfig, h2Endpoint, connectUri)
+		h2Client, closeH2, err := newHTTP2Client(tlsConfig, h2Endpoint, connectUri)
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("failed to create HTTP/2 client: %w", err)
+			return nil, nil, nil, fmt.Errorf("failed to create HTTP/2 client: %w", err)
 		}
 
 		ipConn, rsp, err := connectip.DialH2(ctx, h2Client, template, h2Headers)
 		if err != nil {
+			closeH2()
 			if strings.Contains(err.Error(), "tls: access denied") {
-				return nil, nil, nil, nil, errors.New("login failed! Please double-check if your tls key and cert is enrolled in the Cloudflare Access service")
+				return nil, nil, nil, errors.New("login failed! Please double-check if your tls key and cert is enrolled in the Cloudflare Access service")
 			}
-			return nil, nil, nil, nil, fmt.Errorf("failed to dial connect-ip over HTTP/2: %w", err)
+			return nil, nil, nil, fmt.Errorf("failed to dial connect-ip over HTTP/2: %w", err)
 		}
-		return nil, nil, ipConn, rsp, nil
+		return closeH2, ipConn, rsp, nil
 	}
 
 	quicEndpoint, ok := endpoint.(*net.UDPAddr)
 	if !ok || quicEndpoint == nil {
-		return nil, nil, nil, nil, errors.New("missing HTTP/3 UDP endpoint")
+		return nil, nil, nil, errors.New("missing HTTP/3 UDP endpoint")
 	}
 
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
-		udpConn, tr, ipConn, rsp, err := connectTunnelHTTP3(ctx, tlsConfig, quicConfig, template, additionalHeaders, quicEndpoint)
+		cleanup, ipConn, rsp, err := connectTunnelHTTP3(ctx, tlsConfig, quicConfig, template, additionalHeaders, quicEndpoint)
 		if err == nil {
-			return udpConn, tr, ipConn, rsp, nil
+			return cleanup, ipConn, rsp, nil
 		}
 		if strings.Contains(err.Error(), "tls: access denied") {
-			return nil, nil, nil, nil, errors.New("login failed! Please double-check if your tls key and cert is enrolled in the Cloudflare Access service")
+			return nil, nil, nil, errors.New("login failed! Please double-check if your tls key and cert is enrolled in the Cloudflare Access service")
 		}
 		lastErr = err
 		if !isRetryableHTTP3ConnectFailure(err) {
 			break
 		}
 	}
-	return nil, nil, nil, nil, fmt.Errorf("failed to dial connect-ip: %w", lastErr)
+	return nil, nil, nil, fmt.Errorf("failed to dial connect-ip: %w", lastErr)
 }
 
-func connectTunnelHTTP3(ctx context.Context, tlsConfig *tls.Config, quicConfig *quic.Config, template *uritemplate.Template, additionalHeaders http.Header, endpoint *net.UDPAddr) (*net.UDPConn, *http3.Transport, *connectip.Conn, *http.Response, error) {
+func connectTunnelHTTP3(ctx context.Context, tlsConfig *tls.Config, quicConfig *quic.Config, template *uritemplate.Template, additionalHeaders http.Header, endpoint *net.UDPAddr) (func(), *connectip.Conn, *http.Response, error) {
 	var udpConn *net.UDPConn
 	var err error
 	if endpoint.IP.To4() == nil {
@@ -175,7 +177,7 @@ func connectTunnelHTTP3(ctx context.Context, tlsConfig *tls.Config, quicConfig *
 		})
 	}
 	if err != nil {
-		return udpConn, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	// without ConnectionIDLength set, backend occasionally throws PROTOCOL_VIOLATION
@@ -184,7 +186,7 @@ func connectTunnelHTTP3(ctx context.Context, tlsConfig *tls.Config, quicConfig *
 	conn, err := qtr.Dial(ctx, endpoint, tlsConfig, quicConfig)
 	if err != nil {
 		_ = udpConn.Close()
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	tr := &http3.Transport{
@@ -204,11 +206,18 @@ func connectTunnelHTTP3(ctx context.Context, tlsConfig *tls.Config, quicConfig *
 	if err != nil {
 		_ = tr.Close()
 		_ = conn.CloseWithError(0, "connect-ip dial failed")
+		_ = qtr.Close()
 		_ = udpConn.Close()
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
 
-	return udpConn, tr, ipConn, rsp, nil
+	cleanup := func() {
+		_ = tr.Close()
+		_ = conn.CloseWithError(0, "tunnel closed")
+		_ = qtr.Close()
+		_ = udpConn.Close()
+	}
+	return cleanup, ipConn, rsp, nil
 }
 
 func isRetryableHTTP3ConnectFailure(err error) bool {
@@ -220,28 +229,58 @@ func isRetryableHTTP3ConnectFailure(err error) bool {
 		strings.Contains(msg, "PROTOCOL_VIOLATION")
 }
 
+// connTracker remembers every raw connection dialed for an HTTP/2 client so
+// they can all be force-closed on teardown. Neither http2.Transport nor
+// http.Transport close pooled connections when a stream ends, so without this
+// each reconnect leaks a live TCP/TLS connection that keeps sending keepalives.
+type connTracker struct {
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func (t *connTracker) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	t.mu.Lock()
+	t.conns = append(t.conns, conn)
+	t.mu.Unlock()
+	return conn, nil
+}
+
+func (t *connTracker) closeAll() {
+	t.mu.Lock()
+	conns := t.conns
+	t.conns = nil
+	t.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
 // newHTTP2Client builds an HTTP client for CONNECT-IP over HTTP/2.
 // It honors proxy environment variables and pins dialing to the selected endpoint.
-func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI string) (*http.Client, error) {
+func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI string) (*http.Client, func(), error) {
 	if endpoint == nil {
-		return nil, errors.New("missing HTTP/2 endpoint")
+		return nil, nil, errors.New("missing HTTP/2 endpoint")
 	}
 
 	parsedURI, err := url.Parse(connectURI)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse connect URI: %w", err)
+		return nil, nil, fmt.Errorf("failed to parse connect URI: %w", err)
 	}
 
 	proxyURL, _ := http.ProxyFromEnvironment(&http.Request{URL: parsedURI})
 
+	tracker := &connTracker{}
 	tlsConfig := baseTLSConfig.Clone()
 	tlsConfig.NextProtos = []string{"h2"}
 
 	if proxyURL == nil {
 		transport := &http2.Transport{
 			DialTLSContext: func(ctx context.Context, network, _ string, _ *tls.Config) (net.Conn, error) {
-				dialer := &net.Dialer{}
-				conn, err := dialer.DialContext(ctx, network, endpoint.String())
+				conn, err := tracker.dial(ctx, network, endpoint.String())
 				if err != nil {
 					return nil, err
 				}
@@ -255,12 +294,11 @@ func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI
 			},
 		}
 
-		return &http.Client{Transport: transport}, nil
+		return &http.Client{Transport: transport}, tracker.closeAll, nil
 	}
 
 	originAuthority := authorityWithDefaultPort(parsedURI, "443")
 	proxyAuthority := authorityWithDefaultPort(proxyURL, proxyDefaultPort(proxyURL))
-	dialer := &net.Dialer{}
 	transport := &http.Transport{
 		Proxy:              http.ProxyFromEnvironment,
 		ForceAttemptHTTP2:  true,
@@ -270,7 +308,7 @@ func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI
 			if addr == originAuthority {
 				addr = endpoint.String()
 			}
-			return dialer.DialContext(ctx, network, addr)
+			return tracker.dial(ctx, network, addr)
 		},
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			dialAddr := addr
@@ -281,7 +319,7 @@ func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI
 				dialAddr = endpoint.String()
 			}
 
-			conn, err := dialer.DialContext(ctx, network, dialAddr)
+			conn, err := tracker.dial(ctx, network, dialAddr)
 			if err != nil {
 				return nil, err
 			}
@@ -295,7 +333,7 @@ func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI
 		},
 	}
 
-	return &http.Client{Transport: transport}, nil
+	return &http.Client{Transport: transport}, tracker.closeAll, nil
 }
 
 // authorityWithDefaultPort normalizes URL authority by adding a default port when missing.
