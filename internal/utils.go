@@ -116,28 +116,26 @@ func GenerateCert(privKey *ecdsa.PrivateKey, pubKey *ecdsa.PublicKey) ([][]byte,
 	return [][]byte{cert}, nil
 }
 
+// MinTunnelPacketSize is the smallest QUIC packet size that still fits a full
+// 1280 byte tunnel packet in one DATAGRAM frame. The packet plus its framing and
+// encryption overhead comes to about 1320 bytes, so we round up to 1350.
+const MinTunnelPacketSize uint16 = 1350
+
 // DefaultQuicConfig returns a MASQUE-compatible default QUIC configuration.
 //
-// When initialPacketSize is 0, Path MTU Discovery remains enabled.
-//
-// Parameters:
-//   - keepalivePeriod: time.Duration - The duration for sending QUIC keep-alive packets.
-//   - initialPacketSize: uint16 - The custom initial size of QUIC packets (0 = auto with PMTU discovery).
-//
-// Returns:
-//   - *quic.Config: A pointer to a configured QUIC configuration object.
+// initialPacketSize is raised to MinTunnelPacketSize if it is 0 or smaller.
+// Path MTU Discovery stays enabled, so the size can still grow from there.
 func DefaultQuicConfig(keepalivePeriod time.Duration, initialPacketSize uint16) *quic.Config {
-	cfg := &quic.Config{
-		EnableDatagrams: true,
-		KeepAlivePeriod: keepalivePeriod,
+	if initialPacketSize != 0 && initialPacketSize < MinTunnelPacketSize {
+		log.Printf("Warning: initial packet size %d is too small for 1280 byte tunnel packets, using %d", initialPacketSize, MinTunnelPacketSize)
 	}
+	initialPacketSize = max(initialPacketSize, MinTunnelPacketSize)
 
-	if initialPacketSize > 0 {
-		cfg.InitialPacketSize = initialPacketSize
-		cfg.DisablePathMTUDiscovery = true
+	return &quic.Config{
+		EnableDatagrams:   true,
+		KeepAlivePeriod:   keepalivePeriod,
+		InitialPacketSize: initialPacketSize,
 	}
-
-	return cfg
 }
 
 // parsePortMapping is an internal helper function that parses a port mapping string into its components.

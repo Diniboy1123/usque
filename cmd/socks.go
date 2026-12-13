@@ -308,7 +308,7 @@ func init() {
 	socksCmd.Flags().StringP("sni-address", "s", internal.ConnectSNI, "SNI address to use for MASQUE connection")
 	socksCmd.Flags().DurationP("keepalive-period", "k", 30*time.Second, "Keepalive period for MASQUE connection")
 	socksCmd.Flags().IntP("mtu", "m", 1280, "MTU for MASQUE connection")
-	socksCmd.Flags().Uint16P("initial-packet-size", "i", 0, "Custom initial packet size for MASQUE connection (default: auto with PMTU discovery)")
+	socksCmd.Flags().Uint16P("initial-packet-size", "i", 0, "Initial (minimum) QUIC packet size for MASQUE connection; values below 1350 are raised to 1350. PMTU discovery stays enabled")
 	socksCmd.Flags().DurationP("reconnect-delay", "r", 1*time.Second, "Delay between reconnect attempts")
 	socksCmd.Flags().Duration("udp-timeout", 60*time.Second, "Idle time after which a SOCKS5 UDP ASSOCIATE upstream socket is closed (reopened on next datagram; the association itself lives as long as its TCP connection). 0 = never")
 	socksCmd.Flags().Bool("always-reconnect", false, "Always reconnect after tunnel loss, even when idle")
