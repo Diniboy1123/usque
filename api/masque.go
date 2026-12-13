@@ -17,7 +17,6 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/yosida95/uritemplate/v3"
-	"golang.org/x/net/http2"
 )
 
 // PrepareTlsConfig creates a TLS configuration using the provided certificate and SNI (Server Name Indication).
@@ -248,8 +247,8 @@ func isRetryableHTTP3ConnectFailure(err error) bool {
 }
 
 // connTracker remembers every raw connection dialed for an HTTP/2 client so
-// they can all be force-closed on teardown. Neither http2.Transport nor
-// http.Transport close pooled connections when a stream ends, so without this
+// they can all be force-closed on teardown. http.Transport does not
+// close pooled connections when a stream ends, so without this
 // each reconnect leaks a live TCP/TLS connection that keeps sending keepalives.
 type connTracker struct {
 	mu    sync.Mutex
@@ -295,28 +294,11 @@ func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI
 	tlsConfig := baseTLSConfig.Clone()
 	tlsConfig.NextProtos = []string{"h2"}
 
-	if proxyURL == nil {
-		transport := &http2.Transport{
-			DialTLSContext: func(ctx context.Context, network, _ string, _ *tls.Config) (net.Conn, error) {
-				conn, err := tracker.dial(ctx, network, endpoint.String())
-				if err != nil {
-					return nil, err
-				}
-
-				tlsConn := tls.Client(conn, tlsConfig)
-				if err := tlsConn.HandshakeContext(ctx); err != nil {
-					_ = conn.Close()
-					return nil, err
-				}
-				return tlsConn, nil
-			},
-		}
-
-		return &http.Client{Transport: transport}, tracker.closeAll, nil
-	}
-
 	originAuthority := authorityWithDefaultPort(parsedURI, "443")
-	proxyAuthority := authorityWithDefaultPort(proxyURL, proxyDefaultPort(proxyURL))
+	var proxyAuthority string
+	if proxyURL != nil {
+		proxyAuthority = authorityWithDefaultPort(proxyURL, proxyDefaultPort(proxyURL))
+	}
 	transport := &http.Transport{
 		Proxy:              http.ProxyFromEnvironment,
 		ForceAttemptHTTP2:  true,
@@ -331,7 +313,7 @@ func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			dialAddr := addr
 			dialTLSConfig := tlsConfig
-			if addr == proxyAuthority && proxyURL != nil {
+			if proxyURL != nil && addr == proxyAuthority {
 				dialTLSConfig = &tls.Config{ServerName: proxyURL.Hostname()}
 			} else if addr == originAuthority {
 				dialAddr = endpoint.String()
