@@ -30,6 +30,10 @@ Usque is an open-source reimplementation of the Cloudflare WARP client's MASQUE 
       - [HTTP/2 Configuration](#http2-configuration)
     - [Configuration](#configuration)
       - [Fields](#fields)
+  - [TLS, crypto and post-quantum support](#tls-crypto-and-post-quantum-support)
+    - [Post-quantum key exchange](#post-quantum-key-exchange)
+    - [What a secure setup looks like](#what-a-secure-setup-looks-like)
+    - [Client key types](#client-key-types)
   - [ZeroTrust support](#zerotrust-support)
   - [Performance](#performance)
     - [Performance Tuning](#performance-tuning)
@@ -130,6 +134,9 @@ $ ./usque register
 
 > [!TIP]
 > If you want to specify a name for the device, you may do so by specifying `-n <device-name>`.
+
+> [!TIP]
+> The device key is P-256 by default. If you want a larger curve, see [Client key types](#client-key-types).
 
 > [!TIP]
 > If you want to register with ZeroTrust, you need to obtain the team token and do so by specifying `--jwt <team-token>`.
@@ -478,7 +485,7 @@ Example config:
 
 #### Fields
 
-- `private_key`: Base64 encoded ECDSA private key on the NIST P-256 curve in ASN.1 DER format. **Confidential.** This is used for device authentication.
+- `private_key`: Base64 encoded ECDSA private key in ASN.1 DER format, on the NIST P-256 curve (or P-384 if created with `--key-type secp384r1`, see [Client key types](#client-key-types)). **Confidential.** This is used for device authentication.
 - `endpoint_v4`: IPv4 address of the Cloudflare WARP endpoint. **Public.** Used for connecting to the WARP network.
 - `endpoint_v6`: IPv6 address of the Cloudflare WARP endpoint. **Public.** Used for connecting to the WARP network.
 - `endpoint_h2_v4`: IPv4 address used by `--http2`. Defaults to `162.159.198.2` when empty. **Public.**
@@ -489,6 +496,69 @@ Example config:
 - `access_token`: Access token given by the server to us upon registration/login. **Confidential.** This is used for API calls.
 - `ipv4`: Internal IPv4 address assigned to the device by the Cloudflare WARP network. **Public.** This is assigned to the device's interface and is also used for communication between devices in the [port forwarding mode](#port-forwarding-mode-for-advanced-users-cross-platform).
 - `ipv6`: Internal IPv6 address assigned to the device by the Cloudflare WARP network. **Public.** This is assigned to the device's interface and is also used for communication between devices in the [port forwarding mode](#port-forwarding-mode-for-advanced-users-cross-platform).
+
+## TLS, crypto and post-quantum support
+
+The [latest NSA publication](https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF) urges moving to post-quantum cryptography right now. Whether you care about what the NSA says is up to you, but I figured it's better to have a story for this than not. This section is about where `usque` stands. Everything here runs on Go's standard library TLS, no cgo, no 3rd party crypto, no patched TLS stack.
+
+### Post-quantum key exchange
+
+Short version: the key exchange with Cloudflare is post-quantum now, the authentication is not.
+
+The official clients use the *draft* version of the post-quantum key exchange *(`P256Kyber768Draft00`)*. Go doesn't implement that, only the final one *(`X25519MLKEM768`)*. I wasn't sure Cloudflare would accept the final one from a client that isn't theirs, but it does. I tested HTTP/3, HTTP/2 and both L4 modes. So there is nothing to enable, `usque` just does it. You can see it in the log:
+
+```
+HTTP/3: TLS key exchange X25519MLKEM768 (post-quantum hybrid)
+```
+
+*Hybrid* means two key exchanges run side by side, classical X25519 and ML-KEM-768 *(the standardized Kyber)*, and the results are mixed. To get at your traffic someone would need to break both. So if ML-KEM turns out to be flawed, you are not worse off than with plain X25519.
+
+Now the catch. The private key in your config is still a classical ECDSA key and so is the endpoint key we pin. Only the key exchange is post-quantum. That's the part that protects recorded traffic from being decrypted later, which is what the advisory is mostly about, but the signatures are still classical. Real post-quantum ones *(ML-DSA)* would fix that too, but Cloudflare's API doesn't take such keys yet, see [Client key types](#client-key-types).
+
+If the endpoint ever ends up with something classical, `usque` prints a `WARNING` and keeps going. If you rather want it to refuse, use `--require-pq`:
+
+```shell
+$ ./usque --require-pq socks
+```
+
+With this it only offers post-quantum key exchanges and drops the connection if the endpoint wants something else. Without it, P-384, P-521 and P-256 are offered as well as a fallback, like the official client does, so a change on Cloudflare's side can't lock you out. That's also why it's not the default yet. It may become one later.
+
+### What a secure setup looks like
+
+If you care about this, then:
+
+1. Run with `--require-pq`.
+2. Don't use `--insecure`. `usque` checks that the endpoint presents the exact key from your config, that flag turns it off and anybody could pretend to be the endpoint.
+3. Register new devices with a P-384 key, see [Client key types](#client-key-types).
+4. Keep your config private. The private key and access token in it are secrets.
+5. Stay on MASQUE. WireGuard has no post-quantum option at all.
+6. Update `usque` once in a while.
+
+```shell
+$ ./usque register --key-type secp384r1
+$ ./usque --require-pq socks
+```
+
+### Client key types
+
+By default the device key is ECDSA on the NIST P-256 curve (`secp256r1`), same as the official clients use. The advisory doesn't list that as acceptable anymore, only P-384 and P-521 are mentioned for elliptic curves. The proper fix would be an ML-DSA key, but based on some testing the Cloudflare API rejects those, presumably because of their size. Larger P curves are accepted though, so `usque` adds support for them:
+
+```shell
+$ ./usque register --key-type secp384r1
+```
+
+> [!WARNING]
+> `secp384r1` is **not supported by the official clients**, only by `usque`. It works because the Cloudflare API and edge happen to accept it right now. There is no guarantee they keep doing so. If you are unsure, keep the default.
+
+This only affects the key that authenticates *you*. The endpoint's own key *(`endpoint_pub_key`)* is chosen by Cloudflare and is P-256, I can't do anything about that.
+
+What I found out by enrolling throwaway devices:
+
+- **P-384** enrolls and connects fine over HTTP/3 and HTTP/2.
+- **P-521 and Ed25519** enroll, but the endpoint refuses to connect with them. That's why they are not offered.
+- **ML-DSA** doesn't enroll, the API answers `Unable to save registrations`. It looks like a size limit, anything above roughly 1.1 KB is refused and the smallest ML-DSA public key is 1312 bytes. The endpoint already seems to know about ML-DSA, so maybe it's just the API holding it back. I couldn't test that part.
+
+`enroll` without `--regen-key` keeps the type of the key already in your config. If a P-384 device ever stops working, run `./usque register` again without `--key-type`.
 
 ## ZeroTrust support
 
@@ -564,13 +634,13 @@ As a starting point, you can reach out to the [`api/`](api/) package. For exampl
 
 ### Censorship circumvention
 
-There is hardly a way to distinguish MASQUE traffic from other HTTP/3 traffic. However QUIC mandates TLS v1.3 so we send a ClientHello with `client-masque.cloudflareclient.com` in the SNI field. Some firewalls may block this. You can change the SNI by specifying `-s` flag to any domain *(based on my experience)* and the connection will still work. Please note that this is definitely not Cloudflare's intended use case *(just a nice side effect)*. And before doing any circumvention attempts, you should make sure you are not breaking any laws. Personally I only see this as a clear benefit for masking the fact that we are connecting to Warp from MiTMers.
+There is hardly a way to distinguish MASQUE traffic from other HTTP/3 traffic. However QUIC mandates TLS v1.3 so we send a ClientHello with `consumer-masque.cloudflareclient.com` in the SNI field. Some firewalls may block this. You can change the SNI by specifying `-s` flag to any domain *(based on my experience)* and the connection will still work. Please note that this is definitely not Cloudflare's intended use case *(just a nice side effect)*. And before doing any circumvention attempts, you should make sure you are not breaking any laws. Personally I only see this as a clear benefit for masking the fact that we are connecting to Warp from MiTMers.
 
 ## Should I replace WireGuard with this?
 
 That depends on your needs. 😊 WireGuard is a great protocol and its modern/fast cryptography plus the ability to have kernel mode support are both great things. If it works for you, I don't believe you should switch.
 
-MASQUE is userspace, and so is QUIC, the underlying protocol, making the implementation slower. While it also has certain benefits such as full blown TLS support *(WireGuard comes with a fixed set of ciphers)*, adjustable congestion control, more advanced tuning parameters, it is also more complex.
+MASQUE is userspace, and so is QUIC, the underlying protocol, making the implementation slower. While it also has certain benefits such as full blown TLS support *(WireGuard comes with a fixed set of ciphers, and no post-quantum ones)*, adjustable congestion control, more advanced tuning parameters, it is also more complex.
 
 At the end of the day, if you are happy with WireGuard, I don't see a reason to switch. If you are happy with Warp, but you want to use it on a platform that doesn't have official support, this tool might be for you.
 
@@ -578,6 +648,7 @@ At the end of the day, if you are happy with WireGuard, I don't see a reason to 
 
 - **reports that WARP+ doesn't work anymore over WireGuard arose lately**: I saw reports that WARP+ doesn't work anymore over WireGuard. While I cannot confirm this, I read reports that it is the case for some, ([see](https://github.com/ViRb3/wgcf/issues/459#issuecomment-2645319671)). It seems to work for me with this tool, so I consider this a feasible alternative.
 - **you want to use WARP on a platform that doesn't have official support**: This tool is cross-platform and open-source, so you are free to use it on any platform that supports Go. This includes Windows, macOS, BSD, Linux, Android, iOS, etc. I hope it will work on all of them.
+- **you want post-quantum protection**: WireGuard uses a fixed set of classical primitives *(Curve25519)* and has no post-quantum key exchange, so recorded traffic could be decrypted later. MASQUE runs over TLS 1.3, so `usque` negotiates the hybrid `X25519MLKEM768` key exchange with Cloudflare, see [TLS, crypto and post-quantum support](#tls-crypto-and-post-quantum-support).
 - **certain networks block WireGuard**: Certain networks block WireGuard, but don't block QUIC.
 - **you are the curious type**: You are the curious type and you want to experiment with cool new technologies. MASQUE is a new and interesting approach... So why not? 😊
 

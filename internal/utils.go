@@ -2,7 +2,6 @@ package internal
 
 import (
 	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
@@ -74,7 +73,18 @@ func TimeAsCfString(t time.Time) string {
 //   - []byte: The marshalled public key in PKIX format.
 //   - error:  An error if key generation or marshalling fails.
 func GenerateEcKeyPair() ([]byte, []byte, error) {
-	privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	return GenerateEcKeyPairFor(DefaultKeyType)
+}
+
+// GenerateEcKeyPairFor generates a new ECDSA key pair for the named client key type
+// (see KeyTypes). Return values are the same as GenerateEcKeyPair.
+func GenerateEcKeyPairFor(name string) ([]byte, []byte, error) {
+	kt, err := LookupKeyType(name)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	privKey, err := ecdsa.GenerateKey(kt.Curve, rand.Reader)
 	if err != nil {
 		return nil, nil, err
 	}

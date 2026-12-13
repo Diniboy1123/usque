@@ -142,7 +142,10 @@ func Register(model, locale, jwt string, acceptTos bool) (*models.AccountData, e
 //	}
 func EnrollKey(deviceId string, deviceToken string, pubKey []byte, deviceName string) (*models.AccountData, error) {
 	deviceUpdate := models.DeviceUpdate{
-		Key:     base64.StdEncoding.EncodeToString(pubKey),
+		Key: base64.StdEncoding.EncodeToString(pubKey),
+		// Always the official label, whatever curve the key is on. The server goes by the key itself,
+		// but a device that was enrolled with any other label (e.g. secp384r1) can never be re-enrolled again
+		// (error 1060 "Invalid public key type").
 		KeyType: internal.KeyTypeMasque,
 		TunType: internal.TunTypeMasque,
 	}

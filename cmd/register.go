@@ -67,12 +67,22 @@ var registerCmd = &cobra.Command{
 			log.Fatalf("Failed to get accept-tos flag: %v", err)
 		}
 
+		keyTypeName, err := cmd.Flags().GetString("key-type")
+		if err != nil {
+			log.Fatalf("Failed to get key-type: %v", err)
+		}
+		keyType, err := internal.LookupKeyType(keyTypeName)
+		if err != nil {
+			log.Fatalf("%v", err)
+		}
+		keyType.WarnIfUnofficial()
+
 		accountData, err := api.Register(model, locale, jwt, acceptTos)
 		if err != nil {
 			log.Fatalf("Failed to register: %v", err)
 		}
 
-		privKey, pubKey, err := internal.GenerateEcKeyPair()
+		privKey, pubKey, err := internal.GenerateEcKeyPairFor(keyType.Name)
 		if err != nil {
 			log.Fatalf("Failed to generate key pair: %v", err)
 		}
@@ -114,6 +124,7 @@ func init() {
 	registerCmd.Flags().StringP("locale", "l", internal.DefaultLocale, "locale")
 	registerCmd.Flags().StringP("model", "m", internal.DefaultModel, "model")
 	registerCmd.Flags().StringP("name", "n", "", "device name")
+	registerCmd.Flags().String("key-type", internal.DefaultKeyType, "device key type ("+internal.KeyTypeNames()+"), anything but the default is usque only, see README")
 	registerCmd.Flags().String("jwt", "", "team token")
 	registerCmd.Flags().BoolP("accept-tos", "a", false, "accept Cloudflare TOS (not interactive setup)")
 	rootCmd.AddCommand(registerCmd)

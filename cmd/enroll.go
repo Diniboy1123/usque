@@ -42,6 +42,15 @@ var enrollCmd = &cobra.Command{
 			log.Fatalf("Failed to get regen-key: %v", err)
 		}
 
+		keyTypeName, err := cmd.Flags().GetString("key-type")
+		if err != nil {
+			log.Fatalf("Failed to get key-type: %v", err)
+		}
+		keyType, err := internal.LookupKeyType(keyTypeName)
+		if err != nil {
+			log.Fatalf("%v", err)
+		}
+
 		log.Printf("Enrolling device key...")
 
 		var (
@@ -52,7 +61,7 @@ var enrollCmd = &cobra.Command{
 	retry:
 		if regenKey {
 			log.Printf("Regenerating key pair...")
-			privKeyBytes, publicKey, err = internal.GenerateEcKeyPair()
+			privKeyBytes, publicKey, err = internal.GenerateEcKeyPairFor(keyType.Name)
 			if err != nil {
 				log.Fatalf("Failed to generate key pair: %v", err)
 			}
@@ -60,6 +69,12 @@ var enrollCmd = &cobra.Command{
 			privKey, err := config.AppConfig.GetEcPrivateKey()
 			if err != nil {
 				log.Fatalf("Failed to get private key: %v", err)
+			}
+
+			// the existing key decides the type, --key-type only applies to new keys
+			keyType, err = internal.KeyTypeOf(privKey.Curve)
+			if err != nil {
+				log.Fatalf("Unsupported private key in config: %v", err)
 			}
 
 			publicKey, err = x509.MarshalPKIXPublicKey(&privKey.PublicKey)
@@ -73,6 +88,7 @@ var enrollCmd = &cobra.Command{
 			}
 		}
 
+		keyType.WarnIfUnofficial()
 		accountData, err := api.EnrollKey(config.AppConfig.ID, config.AppConfig.AccessToken, publicKey, deviceName)
 		if err != nil {
 			if apiErr, ok := err.(models.APIError); ok && apiErr.HasErrorCode(models.InvalidPublicKey) {
@@ -127,6 +143,7 @@ var enrollCmd = &cobra.Command{
 
 func init() {
 	enrollCmd.Flags().StringP("name", "n", "", "Rename device a given name")
+	enrollCmd.Flags().String("key-type", internal.DefaultKeyType, "key type for a regenerated key ("+internal.KeyTypeNames()+"), anything but the default is usque only, see README. An existing key keeps its type")
 	enrollCmd.Flags().BoolP("regen-key", "r", false, "Regenerate the key pair")
 	rootCmd.AddCommand(enrollCmd)
 }
