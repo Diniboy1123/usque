@@ -58,7 +58,7 @@ func PrepareTlsConfig(privKey *ecdsa.PrivateKey, peerPubKey *ecdsa.PublicKey, ce
 		// we pin to the endpoint public key
 		tlsConfig.VerifyPeerCertificate = func(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
 			if len(rawCerts) == 0 {
-				return nil
+				return errors.New("endpoint sent no certificate")
 			}
 
 			cert, err := x509.ParseCertificate(rawCerts[0])
