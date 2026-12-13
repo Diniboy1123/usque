@@ -13,6 +13,13 @@ import (
 	"github.com/Diniboy1123/usque/models"
 )
 
+// requestTimeout bounds a whole Cloudflare API call (connect, request and
+// response body). http.DefaultClient has no timeout, so a stalled connection
+// would otherwise block registration and account operations forever.
+const requestTimeout = 30 * time.Second
+
+var apiClient = &http.Client{Timeout: requestTimeout}
+
 // Register creates a new user account by registering a WireGuard public key and generating a random Android-like device identifier.
 // The WireGuard private key isn't stored anywhere, therefore it won't be usable. It's sole purpose is to mimic the Android app's registration process.
 //
@@ -86,7 +93,7 @@ func Register(model, locale, jwt string, acceptTos bool) (*models.AccountData, e
 		req.Header.Set("CF-Access-Jwt-Assertion", jwt)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := apiClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %v", err)
 	}
@@ -159,7 +166,7 @@ func EnrollKey(deviceId string, deviceToken string, pubKey []byte, deviceName st
 	}
 	req.Header.Set("Authorization", "Bearer "+deviceToken)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := apiClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %v", err)
 	}
@@ -209,7 +216,7 @@ func GetAccount(deviceId string, deviceToken string) (*models.Account, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+deviceToken)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := apiClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %v", err)
 	}
@@ -269,7 +276,7 @@ func UpdateLicenceKey(deviceId string, deviceToken string, licenceKey string) er
 	req.Header.Set("Authorization", "Bearer "+deviceToken)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := apiClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to send request: %v", err)
 	}
@@ -309,7 +316,7 @@ func DeleteLicenceKey(deviceId string, deviceToken string) error {
 	}
 	req.Header.Set("Authorization", "Bearer "+deviceToken)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := apiClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to send request: %v", err)
 	}
@@ -349,7 +356,7 @@ func GetDevices(deviceId string, deviceToken string) (*models.Devices, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+deviceToken)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := apiClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %v", err)
 	}
