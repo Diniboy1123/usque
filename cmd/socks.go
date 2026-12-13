@@ -214,7 +214,7 @@ var socksCmd = &cobra.Command{
 			return
 		}
 		if udpTimeout <= 0 {
-			log.Println("Warning: --udp-timeout is 0; idle UDP ASSOCIATE exchanges will never expire. Memory will grow under heavy UDP traffic (DHT, uTP, etc.).")
+			log.Println("Note: --udp-timeout is 0; idle UDP upstream sockets are kept until the SOCKS TCP connection closes.")
 		}
 
 		alwaysReconnect, err := cmd.Flags().GetBool("always-reconnect")
@@ -310,7 +310,7 @@ func init() {
 	socksCmd.Flags().IntP("mtu", "m", 1280, "MTU for MASQUE connection")
 	socksCmd.Flags().Uint16P("initial-packet-size", "i", 0, "Custom initial packet size for MASQUE connection (default: auto with PMTU discovery)")
 	socksCmd.Flags().DurationP("reconnect-delay", "r", 1*time.Second, "Delay between reconnect attempts")
-	socksCmd.Flags().Duration("udp-timeout", 60*time.Second, "Idle read deadline for each remote UDP relay (SOCKS5 ASSOCIATE). Shorter frees memory sooner; raise (e.g. 300s) if a quiet peer needs longer silence. 0 disables the deadline and risks unbounded growth under DHT/uTP")
+	socksCmd.Flags().Duration("udp-timeout", 60*time.Second, "Idle time after which a SOCKS5 UDP ASSOCIATE upstream socket is closed (reopened on next datagram; the association itself lives as long as its TCP connection). 0 = never")
 	socksCmd.Flags().Bool("always-reconnect", false, "Always reconnect after tunnel loss, even when idle")
 	socksCmd.Flags().Bool("http2", false, "Use HTTP/2 over TCP+TLS instead of HTTP/3 over QUIC."+config.EndpointHelpSuffixH2)
 	socksCmd.Flags().Bool("insecure", false, "Disable endpoint certificate pinning and trust any certificate")
