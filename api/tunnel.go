@@ -349,7 +349,7 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 		go func() {
 			defer wg.Done()
 			for {
-				packet, err := ipConn.ReadPacketZeroCopy(true)
+				packet, err := ipConn.ReadPacketZeroCopy()
 				if err != nil {
 					if cfg.UseHTTP2 {
 						errChan <- fmt.Errorf("connection closed while reading from IP connection: %w", err)

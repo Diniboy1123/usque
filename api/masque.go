@@ -137,6 +137,7 @@ func ConnectTunnel(ctx context.Context, tlsConfig *tls.Config, quicConfig *quic.
 			}
 			return nil, nil, nil, fmt.Errorf("failed to dial connect-ip over HTTP/2: %w", err)
 		}
+		ipConn.SetAllowAnyRoute(true)
 		return closeH2, ipConn, rsp, nil
 	}
 
@@ -202,7 +203,20 @@ func connectTunnelHTTP3(ctx context.Context, tlsConfig *tls.Config, quicConfig *
 	}
 
 	hconn := tr.NewClientConn(conn)
-	ipConn, rsp, err := connectip.Dial(ctx, hconn, template, "cf-connect-ip", additionalHeaders, true)
+	req, err := connectip.NewRequest(ctx, template)
+	if err != nil {
+		_ = tr.Close()
+		_ = conn.CloseWithError(0, "connect-ip request failed")
+		_ = qtr.Close()
+		_ = udpConn.Close()
+		return nil, nil, nil, err
+	}
+	req.SetProtocol("cf-connect-ip")
+	req.SetIgnoreExtendedConnect(true)
+	for k, v := range additionalHeaders {
+		req.Header()[k] = v
+	}
+	ipConn, rsp, err := connectip.NewClientConn(hconn).Dial(req)
 	if err != nil {
 		_ = tr.Close()
 		_ = conn.CloseWithError(0, "connect-ip dial failed")
@@ -210,6 +224,10 @@ func connectTunnelHTTP3(ctx context.Context, tlsConfig *tls.Config, quicConfig *
 		_ = udpConn.Close()
 		return nil, nil, nil, err
 	}
+
+	// Cloudflare sends neither ADDRESS_ASSIGN nor ROUTE_ADVERTISEMENT capsules,
+	// so the peer-side route check would drop every outgoing packet.
+	ipConn.SetAllowAnyRoute(true)
 
 	cleanup := func() {
 		_ = tr.Close()
