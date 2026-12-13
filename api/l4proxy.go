@@ -246,6 +246,12 @@ func (p *L4Proxy) getOrCreateClientConn(ctx context.Context) (*l4HTTP3Client, er
 		_ = udpConn.Close()
 		return nil, err
 	}
+	if err := checkKeyExchange("L4 HTTP/3", quicConn.ConnectionState().TLS); err != nil {
+		_ = quicConn.CloseWithError(0, "non-PQ key exchange")
+		_ = qtr.Close()
+		_ = udpConn.Close()
+		return nil, err
+	}
 
 	newClient := &l4HTTP3Client{
 		udpConn:    udpConn,

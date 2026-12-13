@@ -54,6 +54,13 @@ func PrepareTlsConfig(privKey *ecdsa.PrivateKey, peerPubKey *ecdsa.PublicKey, ce
 		},*/
 	}
 
+	if RequirePQ {
+		// fail closed at the TLS layer: never offer classical-only groups
+		tlsConfig.CurvePreferences = pqCurves
+	} else {
+		tlsConfig.CurvePreferences = defaultCurves
+	}
+
 	if !insecure {
 		// we pin to the endpoint public key
 		tlsConfig.VerifyPeerCertificate = func(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
@@ -185,6 +192,12 @@ func connectTunnelHTTP3(ctx context.Context, tlsConfig *tls.Config, quicConfig *
 	qtr := &quic.Transport{Conn: udpConn, ConnectionIDLength: 20}
 	conn, err := qtr.Dial(ctx, endpoint, tlsConfig, quicConfig)
 	if err != nil {
+		_ = udpConn.Close()
+		return nil, nil, nil, err
+	}
+	if err := checkKeyExchange("HTTP/3", conn.ConnectionState().TLS); err != nil {
+		_ = conn.CloseWithError(0, "non-PQ key exchange")
+		_ = qtr.Close()
 		_ = udpConn.Close()
 		return nil, nil, nil, err
 	}
@@ -328,6 +341,12 @@ func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI
 			if err := tlsConn.HandshakeContext(ctx); err != nil {
 				_ = conn.Close()
 				return nil, err
+			}
+			if dialTLSConfig == tlsConfig {
+				if err := checkKeyExchange("HTTP/2", tlsConn.ConnectionState()); err != nil {
+					_ = conn.Close()
+					return nil, err
+				}
 			}
 			return tlsConn, nil
 		},

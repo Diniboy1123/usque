@@ -3,6 +3,7 @@ package cmd
 import (
 	"log"
 
+	"github.com/Diniboy1123/usque/api"
 	"github.com/Diniboy1123/usque/config"
 	"github.com/Diniboy1123/usque/internal"
 	"github.com/spf13/cobra"
@@ -17,6 +18,12 @@ var rootCmd = &cobra.Command{
 		if err != nil {
 			log.Fatalf("Failed to get config path: %v", err)
 		}
+
+		requirePQ, err := cmd.Flags().GetBool("require-pq")
+		if err != nil {
+			log.Fatalf("Failed to get require-pq flag: %v", err)
+		}
+		api.RequirePQ = requirePQ
 
 		if configPath != "" {
 			if err := config.LoadConfig(configPath); err != nil {
@@ -33,5 +40,6 @@ func Execute() error {
 
 func init() {
 	internal.InstallDefaultLogTZStamp()
+	rootCmd.PersistentFlags().Bool("require-pq", false, "Only offer post-quantum hybrid (ML-KEM) key exchanges and abort if the endpoint negotiates anything else")
 	rootCmd.PersistentFlags().StringP("config", "c", "config.json", "config file (default is config.json)")
 }
