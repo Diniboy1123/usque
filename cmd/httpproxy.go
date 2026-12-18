@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"time"
 
 	"github.com/Diniboy1123/usque/api"
@@ -116,6 +117,21 @@ var httpProxyCmd = &cobra.Command{
 
 		if useHTTP2 {
 			config.LogHTTP2Endpoint(endpoint)
+		}
+
+		fwmarkStr, err := cmd.Flags().GetString("fwmark")
+		if err != nil {
+			cmd.Printf("Failed to get fwmark flag: %v\n", err)
+			return
+		}
+		var fwmark int
+		if fwmarkStr != "" {
+			parsedMark, err := strconv.ParseInt(fwmarkStr, 0, 0)
+			if err != nil {
+				cmd.Printf("Invalid fwmark value %q: %v\n", fwmarkStr, err)
+				return
+			}
+			fwmark = int(parsedMark)
 		}
 
 		tunnelIPv4, err := cmd.Flags().GetBool("no-tunnel-ipv4")
@@ -258,6 +274,7 @@ var httpProxyCmd = &cobra.Command{
 			ReconnectDelay:    reconnectDelay,
 			AlwaysReconnect:   alwaysReconnect,
 			UseHTTP2:          useHTTP2,
+			FWMark:            fwmark,
 			OnConnect:         onConnect,
 			OnDisconnect:      onDisconnect,
 			HookEnv:           hookEnv,
@@ -445,6 +462,7 @@ func init() {
 	httpProxyCmd.Flags().DurationP("reconnect-delay", "r", 1*time.Second, "Delay between reconnect attempts")
 	httpProxyCmd.Flags().Bool("always-reconnect", false, "Always reconnect after tunnel loss, even when idle")
 	httpProxyCmd.Flags().Bool("http2", false, "Use HTTP/2 over TCP+TLS instead of HTTP/3 over QUIC."+config.EndpointHelpSuffixH2)
+	httpProxyCmd.Flags().String("fwmark", "", "Firewall mark (SO_MARK) for outgoing tunnel connections (supports decimal or 0x hex)")
 	httpProxyCmd.Flags().Bool("insecure", false, "Disable endpoint certificate pinning and trust any certificate")
 	httpProxyCmd.Flags().BoolP("local-dns", "l", false, "Do not send proxy DNS through the tunnel; use -d over the host instead. Add --system-dns to use the OS resolver instead of -d")
 	httpProxyCmd.Flags().Bool("system-dns", false, "With -l, resolve names via the OS (e.g. /etc/resolv.conf) instead of -d")

@@ -170,6 +170,7 @@ type MaintainTunnelConfig struct {
 	ReconnectDelay    time.Duration
 	AlwaysReconnect   bool
 	UseHTTP2          bool
+	FWMark            int
 	// OnConnect is a path to an executable run after every successful tunnel
 	// connect. It is exec'd directly (no shell, no args) and runs fire-and-forget.
 	OnConnect string
@@ -261,6 +262,7 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 			internal.ConnectURI,
 			cfg.Endpoint,
 			cfg.UseHTTP2,
+			cfg.FWMark,
 		)
 		if err != nil {
 			log.Printf("Failed to connect tunnel: %v", err)
