@@ -108,6 +108,21 @@ var portFwCmd = &cobra.Command{
 			config.LogHTTP2Endpoint(endpoint)
 		}
 
+		fwmarkStr, err := cmd.Flags().GetString("fwmark")
+		if err != nil {
+			cmd.Printf("Failed to get fwmark flag: %v\n", err)
+			return
+		}
+		var fwmark int
+		if fwmarkStr != "" {
+			parsedMark, err := strconv.ParseInt(fwmarkStr, 0, 0)
+			if err != nil {
+				cmd.Printf("Invalid fwmark value %q: %v\n", fwmarkStr, err)
+				return
+			}
+			fwmark = int(parsedMark)
+		}
+
 		tunnelIPv4, err := cmd.Flags().GetBool("no-tunnel-ipv4")
 		if err != nil {
 			cmd.Printf("Failed to get no tunnel IPv4: %v\n", err)
@@ -260,6 +275,7 @@ var portFwCmd = &cobra.Command{
 			ReconnectDelay:    reconnectDelay,
 			AlwaysReconnect:   alwaysReconnect,
 			UseHTTP2:          useHTTP2,
+			FWMark:            fwmark,
 			OnConnect:         onConnect,
 			OnDisconnect:      onDisconnect,
 			HookEnv:           hookEnv,
@@ -415,6 +431,7 @@ func init() {
 	portFwCmd.Flags().Uint16P("initial-packet-size", "i", 0, "Initial (minimum) QUIC packet size for MASQUE connection; values below 1350 are raised to 1350. PMTU discovery stays enabled")
 	portFwCmd.Flags().DurationP("reconnect-delay", "r", 1*time.Second, "Delay between reconnect attempts")
 	portFwCmd.Flags().Bool("http2", false, "Use HTTP/2 over TCP+TLS instead of HTTP/3 over QUIC."+config.EndpointHelpSuffixH2)
+	portFwCmd.Flags().String("fwmark", "", "Firewall mark (SO_MARK) for outgoing tunnel connections (supports decimal or 0x hex)")
 	portFwCmd.Flags().Bool("insecure", false, "Disable endpoint certificate pinning and trust any certificate")
 	portFwCmd.Flags().Bool("always-reconnect", false, "Always reconnect after tunnel loss, even when idle (default behavior in portfw)")
 	portFwCmd.Flags().Bool("dont-always-reconnect", false, "Disable always reconnect in portfw; reconnect only when new activity arrives")

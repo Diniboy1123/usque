@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"log"
+	"strconv"
 	"time"
 
 	"github.com/Diniboy1123/usque/api"
@@ -106,6 +107,21 @@ var nativeTunCmd = &cobra.Command{
 
 		if useHTTP2 {
 			config.LogHTTP2Endpoint(endpoint)
+		}
+
+		fwmarkStr, err := cmd.Flags().GetString("fwmark")
+		if err != nil {
+			cmd.Printf("Failed to get fwmark flag: %v\n", err)
+			return
+		}
+		var fwmark int
+		if fwmarkStr != "" {
+			parsedMark, err := strconv.ParseInt(fwmarkStr, 0, 0)
+			if err != nil {
+				cmd.Printf("Invalid fwmark value %q: %v\n", fwmarkStr, err)
+				return
+			}
+			fwmark = int(parsedMark)
 		}
 
 		tunnelIPv4, err := cmd.Flags().GetBool("no-tunnel-ipv4")
@@ -213,6 +229,7 @@ var nativeTunCmd = &cobra.Command{
 			ReconnectDelay:    reconnectDelay,
 			AlwaysReconnect:   alwaysReconnect,
 			UseHTTP2:          useHTTP2,
+			FWMark:            fwmark,
 			OnConnect:         onConnect,
 			OnDisconnect:      onDisconnect,
 			HookEnv:           hookEnv,
@@ -237,6 +254,7 @@ func init() {
 	nativeTunCmd.Flags().DurationP("reconnect-delay", "r", 1*time.Second, "Delay between reconnect attempts")
 	nativeTunCmd.Flags().Bool("always-reconnect", false, "Always reconnect after tunnel loss, even when idle")
 	nativeTunCmd.Flags().Bool("http2", false, "Use HTTP/2 over TCP+TLS instead of HTTP/3 over QUIC."+config.EndpointHelpSuffixH2)
+	nativeTunCmd.Flags().String("fwmark", "", "Firewall mark (SO_MARK) for outgoing tunnel connections (supports decimal or 0x hex)")
 	nativeTunCmd.Flags().Bool("insecure", false, "Disable endpoint certificate pinning and trust any certificate")
 	nativeTunCmd.Flags().StringP("interface-name", "n", "", "Custom interface name for the TUN interface")
 	nativeTunCmd.Flags().Bool("persist", false, "Linux only: Keep the TUN interface after exit")
