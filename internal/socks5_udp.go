@@ -289,8 +289,13 @@ func (a *udpAssoc) resolve(ctx context.Context, host string) (netip.Addr, error)
 	a.mu.Unlock()
 
 	var ip net.IP
-	var err error
-	if r := a.s.cfg.Resolver; r != nil {
+	custom, err := a.s.cfg.InternalDNS.resolveHost(ctx, host)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	if custom.IsValid() {
+		ip = custom.AsSlice()
+	} else if r := a.s.cfg.Resolver; r != nil {
 		ip, err = r.Resolve(ctx, host)
 	} else {
 		var ips []net.IP

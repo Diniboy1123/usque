@@ -248,6 +248,16 @@ var socksCmd = &cobra.Command{
 		}
 		defer func() { _ = tunDev.Close() }()
 
+		var internalDNS *internal.InternalDNS
+		configPath, _ := cmd.Flags().GetString("internal-dns-config")
+		dnsServer, _ := cmd.Flags().GetString("dns-server")
+		if configPath != "" || dnsServer != "" {
+			internalDNS, err = internal.NewInternalDNS(configPath, dnsServer, tunNet, dnsTimeout, !tunnelIPv4, !tunnelIPv6)
+			if err != nil {
+				log.Fatalf("Failed to configure internal DNS: %v", err)
+			}
+		}
+
 		go api.MaintainTunnel(context.Background(), api.MaintainTunnelConfig{
 			TLSConfig:         tlsConfig,
 			KeepalivePeriod:   keepalivePeriod,
@@ -273,13 +283,14 @@ var socksCmd = &cobra.Command{
 		}
 
 		server, err := internal.NewSOCKS5Server(internal.SOCKS5Config{
-			Addr:       net.JoinHostPort(bindAddress, port),
-			Username:   username,
-			Password:   password,
-			Resolver:   resolver,
-			TunNet:     tunNet,
-			UDPTimeout: udpTimeout,
-			Logger:     log.New(internal.NewTZStampWriter(os.Stderr), "socks5: ", 0),
+			Addr:        net.JoinHostPort(bindAddress, port),
+			Username:    username,
+			Password:    password,
+			Resolver:    resolver,
+			InternalDNS: internalDNS,
+			TunNet:      tunNet,
+			UDPTimeout:  udpTimeout,
+			Logger:      log.New(internal.NewTZStampWriter(os.Stderr), "socks5: ", 0),
 		})
 		if err != nil {
 			cmd.Printf("Failed to create SOCKS proxy: %v\n", err)
@@ -315,6 +326,8 @@ func init() {
 	socksCmd.Flags().Bool("http2", false, "Use HTTP/2 over TCP+TLS instead of HTTP/3 over QUIC."+config.EndpointHelpSuffixH2)
 	socksCmd.Flags().Bool("insecure", false, "Disable endpoint certificate pinning and trust any certificate")
 	socksCmd.Flags().BoolP("local-dns", "l", false, "Do not send proxy DNS through the tunnel; use -d over the host instead. Add --system-dns to use the OS resolver instead of -d")
+	socksCmd.Flags().String("dns-server", "", "SOCKS DNS server in the tunnel (IP, hostname, or HTTPS URL); applies only to configured domains when --internal-dns-config is set")
+	socksCmd.Flags().String("internal-dns-config", "", "Path to scoped SOCKS DNS configuration")
 	socksCmd.Flags().Bool("system-dns", false, "With -l, resolve names via the OS (e.g. /etc/resolv.conf) instead of -d")
 	socksCmd.Flags().String("on-connect", "", "Path to an executable to run after each successful tunnel connect (no args; context via USQUE_* env vars)")
 	socksCmd.Flags().String("on-disconnect", "", "Path to an executable to run after each tunnel disconnect (no args; context via USQUE_* env vars)")
