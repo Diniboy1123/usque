@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"sync"
@@ -149,12 +150,6 @@ func NewWaterAdapter(iface *water.Interface) TunnelDevice {
 	return &WaterAdapter{iface: iface}
 }
 
-// pumpShutdownGrace bounds how long the supervisor waits for both forwarding
-// pumps to exit after an error before spawning a fresh pair. A device-side
-// pump may still be parked in a blocking TUN read during this window; the
-// readMu serializes any overlap with the next cycle's device reader.
-const pumpShutdownGrace = 2 * time.Second
-
 // CONNECT-IP context ID 0 is encoded as a one-byte QUIC varint. Reserving this
 // byte before packets lets connect-ip-go send outbound datagrams in place.
 const datagramContextIDHeadroom = 1
@@ -211,10 +206,10 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// MaintainTunnel continuously connects to the MASQUE server, then starts two
-// forwarding goroutines: one forwarding from the device to the IP connection (and handling
-// any ICMP reply), and the other forwarding from the IP connection to the device.
-// If an error occurs in either loop, the connection is closed and a reconnect is attempted.
+// MaintainTunnel continuously connects to the MASQUE server and forwards packets
+// in both directions. ICMP feedback is delivered separately so sending to the
+// tunnel never depends on writing into the device. The forwarding goroutines
+// stop before reconnecting. One device reader spans all connections.
 //
 // Parameters:
 //   - ctx: context.Context - The context for the connection.
@@ -231,6 +226,10 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 	}
 
 	packetBufferPool := NewNetBuffer(cfg.MTU + datagramContextIDHeadroom)
+	// Teardown must be able to drain device output even after ctx is cancelled.
+	readerCtx, stopReader := context.WithCancel(context.Background())
+	defer stopReader()
+	outgoing := readDevicePackets(readerCtx, cfg.Device, packetBufferPool)
 
 	for {
 		if ctx.Err() != nil {
@@ -239,18 +238,21 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 
 		if !cfg.AlwaysReconnect {
 			log.Println("Tunnel idle. Waiting for outbound activity before reconnecting...")
-			buf := packetBufferPool.Get()
-			n, err := cfg.Device.ReadPacket(buf[datagramContextIDHeadroom:])
-			if err != nil {
-				packetBufferPool.Put(buf)
-				log.Printf("Failed to read from TUN device while waiting for activity: %v", err)
+			var first devicePacket
+			select {
+			case <-ctx.Done():
+				return
+			case first = <-outgoing:
+			}
+			packetBufferPool.Put(first.buf)
+			if first.err != nil {
+				log.Printf("Failed to read from TUN device while waiting for activity: %v", first.err)
 				if sleepErr := sleepCtx(ctx, cfg.ReconnectDelay); sleepErr != nil {
 					return
 				}
 				continue
 			}
-			packetBufferPool.Put(buf)
-			log.Printf("Detected outbound activity (%d bytes). Reconnecting...", n)
+			log.Printf("Detected outbound activity (%d bytes). Reconnecting...", first.size)
 		}
 
 		log.Printf("Establishing MASQUE connection to %s", cfg.Endpoint)
@@ -296,80 +298,26 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 			RunHook(cfg.OnConnect, env)
 		}
 
-		errChan := make(chan error, 2)
 		pumpCtx, cancelPumps := context.WithCancel(ctx)
-		var wg sync.WaitGroup
-		var readMu sync.Mutex
-
-		wg.Add(2)
-
+		feedback := make(chan []byte, 1)
+		pumpResults := make(chan error, 3)
 		go func() {
-			defer wg.Done()
-			for {
-				if pumpCtx.Err() != nil {
-					return
-				}
-				buf := packetBufferPool.Get()
-				readMu.Lock()
-				n, err := cfg.Device.ReadPacket(buf[datagramContextIDHeadroom:])
-				readMu.Unlock()
-				if err != nil {
-					packetBufferPool.Put(buf)
-					errChan <- fmt.Errorf("failed to read from TUN device: %w", err)
-					return
-				}
-				if pumpCtx.Err() != nil {
-					packetBufferPool.Put(buf)
-					return
-				}
-				icmp, err := ipConn.WritePacketBuffer(buf, datagramContextIDHeadroom, n)
-				if err != nil {
-					packetBufferPool.Put(buf)
-					if errors.As(err, new(*connectip.CloseError)) {
-						errChan <- fmt.Errorf("connection closed while writing to IP connection: %w", err)
-						return
-					}
-					log.Printf("Error writing to IP connection: %v, continuing...", err)
-					continue
-				}
-				packetBufferPool.Put(buf)
-
-				if len(icmp) > 0 {
-					if err := cfg.Device.WritePacket(icmp); err != nil {
-						if errors.As(err, new(*connectip.CloseError)) {
-							errChan <- fmt.Errorf("connection closed while writing ICMP to TUN device: %w", err)
-							return
-						}
-						log.Printf("Error writing ICMP to TUN device: %v, continuing...", err)
-					}
-				}
-			}
+			pumpResults <- forwardToTunnel(pumpCtx, ipConn, outgoing, packetBufferPool, feedback)
+		}()
+		go func() {
+			pumpResults <- forwardToDevice(pumpCtx, cfg.Device, ipConn, cfg.UseHTTP2)
+		}()
+		go func() {
+			pumpResults <- injectICMPFeedback(pumpCtx, cfg.Device, feedback)
 		}()
 
-		go func() {
-			defer wg.Done()
-			for {
-				packet, err := ipConn.ReadPacketZeroCopy()
-				if err != nil {
-					if cfg.UseHTTP2 {
-						errChan <- fmt.Errorf("connection closed while reading from IP connection: %w", err)
-						return
-					}
-					if errors.As(err, new(*connectip.CloseError)) {
-						errChan <- fmt.Errorf("connection closed while reading from IP connection: %w", err)
-						return
-					}
-					log.Printf("Error reading from IP connection: %v, continuing...", err)
-					continue
-				}
-				if err := cfg.Device.WritePacket(packet); err != nil {
-					errChan <- fmt.Errorf("failed to write to TUN device: %w", err)
-					return
-				}
-			}
-		}()
-
-		err = <-errChan
+		pendingPumps := cap(pumpResults)
+		select {
+		case err = <-pumpResults:
+			pendingPumps--
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
 		log.Printf("Tunnel connection lost: %v. Reconnecting...", err)
 
 		if cfg.OnDisconnect != "" {
@@ -381,21 +329,122 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 
 		cancelPumps()
 		_ = ipConn.Close()
-
-		done := make(chan struct{})
-		go func() {
-			wg.Wait()
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-time.After(pumpShutdownGrace):
-			log.Printf("Pump shutdown grace of %s expired; a stale TUN reader may still be parked (readMu will serialize next cycle)", pumpShutdownGrace)
-		}
-
 		closeConn()
+
+		// Injecting a packet into the user-space stack can synchronously
+		// produce an outgoing reply. Keep draining while the old pumps
+		// finish so those device writes can return without a live tunnel.
+		for pendingPumps > 0 {
+			select {
+			case <-pumpResults:
+				pendingPumps--
+			case packet := <-outgoing:
+				packetBufferPool.Put(packet.buf)
+			}
+		}
 		if sleepErr := sleepCtx(ctx, cfg.ReconnectDelay); sleepErr != nil {
 			return
 		}
 	}
+}
+
+type devicePacket struct {
+	buf  []byte
+	size int
+	err  error
+}
+
+// A device read can block until a packet is available or the device is closed.
+// Keep it outside the lifetime of any particular connection. The device owner
+// remains responsible for closing it to release a pending read on shutdown.
+func readDevicePackets(ctx context.Context, device TunnelDevice, pool *NetBuffer) <-chan devicePacket {
+	packets := make(chan devicePacket, 1)
+	go func() {
+		for ctx.Err() == nil {
+			buf := pool.Get()
+			size, err := device.ReadPacket(buf[datagramContextIDHeadroom:])
+			select {
+			case packets <- devicePacket{buf: buf, size: size, err: err}:
+			case <-ctx.Done():
+				pool.Put(buf)
+				return
+			}
+		}
+	}()
+	return packets
+}
+
+func forwardToTunnel(ctx context.Context, conn *connectip.Conn, outgoing <-chan devicePacket, pool *NetBuffer, feedback chan<- []byte) error {
+	for {
+		var packet devicePacket
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case packet = <-outgoing:
+		}
+
+		if err := ctx.Err(); err != nil {
+			pool.Put(packet.buf)
+			return err
+		}
+		if packet.err != nil {
+			pool.Put(packet.buf)
+			return fmt.Errorf("failed to read from TUN device: %w", packet.err)
+		}
+
+		icmp, err := conn.WritePacketBuffer(packet.buf, datagramContextIDHeadroom, packet.size)
+		pool.Put(packet.buf)
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return fmt.Errorf("connection closed while writing to IP connection: %w", err)
+			}
+			log.Printf("Error writing to IP connection: %v, continuing...", err)
+			continue
+		}
+		if len(icmp) > 0 {
+			// A device write can synchronously produce outbound packets.
+			// Keep draining them even when the feedback writer is busy.
+			select {
+			case feedback <- icmp:
+			default:
+				// Best-effort feedback must not block the transmit path.
+			}
+		}
+	}
+}
+
+func injectICMPFeedback(ctx context.Context, device TunnelDevice, feedback <-chan []byte) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case packet := <-feedback:
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := device.WritePacket(packet); err != nil {
+				log.Printf("Error writing ICMP to TUN device: %v, continuing...", err)
+			}
+		}
+	}
+}
+
+func forwardToDevice(ctx context.Context, device TunnelDevice, conn *connectip.Conn, useHTTP2 bool) error {
+	for ctx.Err() == nil {
+		packet, err := conn.ReadPacketZeroCopy()
+		if ctx.Err() != nil {
+			break
+		}
+		if err != nil {
+			if useHTTP2 || errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) || errors.As(err, new(*connectip.CloseError)) {
+				return fmt.Errorf("connection closed while reading from IP connection: %w", err)
+			}
+			log.Printf("Error reading from IP connection: %v, continuing...", err)
+			continue
+		}
+		if err := device.WritePacket(packet); err != nil {
+			return fmt.Errorf("failed to write to TUN device: %w", err)
+		}
+	}
+	return ctx.Err()
 }
