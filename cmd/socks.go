@@ -256,6 +256,9 @@ var socksCmd = &cobra.Command{
 			"USQUE_IPV4": config.AppConfig.IPv4,
 			"USQUE_IPV6": config.AppConfig.IPv6,
 		}
+		if fwmarkStr != "" {
+			hookEnv["USQUE_FWMARK"] = fwmarkStr
+		}
 
 		tunDev, tunNet, err := netstack.CreateNetTUN(localAddresses, dnsAddrs, mtu)
 		if err != nil {

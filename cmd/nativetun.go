@@ -218,6 +218,9 @@ var nativeTunCmd = &cobra.Command{
 			"USQUE_IPV4":  config.AppConfig.IPv4,
 			"USQUE_IPV6":  config.AppConfig.IPv6,
 		}
+		if fwmarkStr != "" {
+			hookEnv["USQUE_FWMARK"] = fwmarkStr
+		}
 
 		go api.MaintainTunnel(context.Background(), api.MaintainTunnelConfig{
 			TLSConfig:         tlsConfig,
