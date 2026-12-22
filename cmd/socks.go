@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/Diniboy1123/usque/api"
@@ -114,6 +115,21 @@ var socksCmd = &cobra.Command{
 
 		if useHTTP2 {
 			config.LogHTTP2Endpoint(endpoint)
+		}
+
+		fwmarkStr, err := cmd.Flags().GetString("fwmark")
+		if err != nil {
+			cmd.Printf("Failed to get fwmark flag: %v\n", err)
+			return
+		}
+		var fwmark int
+		if fwmarkStr != "" {
+			parsedMark, err := strconv.ParseInt(fwmarkStr, 0, 0)
+			if err != nil {
+				cmd.Printf("Invalid fwmark value %q: %v\n", fwmarkStr, err)
+				return
+			}
+			fwmark = int(parsedMark)
 		}
 
 		tunnelIPv4, err := cmd.Flags().GetBool("no-tunnel-ipv4")
@@ -240,6 +256,9 @@ var socksCmd = &cobra.Command{
 			"USQUE_IPV4": config.AppConfig.IPv4,
 			"USQUE_IPV6": config.AppConfig.IPv6,
 		}
+		if fwmarkStr != "" {
+			hookEnv["USQUE_FWMARK"] = fwmarkStr
+		}
 
 		tunDev, tunNet, err := netstack.CreateNetTUN(localAddresses, dnsAddrs, mtu)
 		if err != nil {
@@ -258,6 +277,7 @@ var socksCmd = &cobra.Command{
 			ReconnectDelay:    reconnectDelay,
 			AlwaysReconnect:   alwaysReconnect,
 			UseHTTP2:          useHTTP2,
+			FWMark:            fwmark,
 			OnConnect:         onConnect,
 			OnDisconnect:      onDisconnect,
 			HookEnv:           hookEnv,
@@ -313,6 +333,7 @@ func init() {
 	socksCmd.Flags().Duration("udp-timeout", 60*time.Second, "Idle time after which a SOCKS5 UDP ASSOCIATE upstream socket is closed (reopened on next datagram; the association itself lives as long as its TCP connection). 0 = never")
 	socksCmd.Flags().Bool("always-reconnect", false, "Always reconnect after tunnel loss, even when idle")
 	socksCmd.Flags().Bool("http2", false, "Use HTTP/2 over TCP+TLS instead of HTTP/3 over QUIC."+config.EndpointHelpSuffixH2)
+	socksCmd.Flags().String("fwmark", "", "Firewall mark (SO_MARK) for outgoing tunnel connections (supports decimal or 0x hex)")
 	socksCmd.Flags().Bool("insecure", false, "Disable endpoint certificate pinning and trust any certificate")
 	socksCmd.Flags().BoolP("local-dns", "l", false, "Do not send proxy DNS through the tunnel; use -d over the host instead. Add --system-dns to use the OS resolver instead of -d")
 	socksCmd.Flags().Bool("system-dns", false, "With -l, resolve names via the OS (e.g. /etc/resolv.conf) instead of -d")
