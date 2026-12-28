@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net"
 	"net/netip"
@@ -273,11 +274,14 @@ var socksCmd = &cobra.Command{
 		}
 
 		server, err := internal.NewSOCKS5Server(internal.SOCKS5Config{
-			Addr:       net.JoinHostPort(bindAddress, port),
-			Username:   username,
-			Password:   password,
-			Resolver:   resolver,
-			TunNet:     tunNet,
+			Addr:     net.JoinHostPort(bindAddress, port),
+			Username: username,
+			Password: password,
+			Resolver: resolver,
+			TunNet:   tunNet,
+			ListenUDP: func(_ context.Context, network string) (net.PacketConn, error) {
+				return listenTunnelUDP(tunNet, localAddresses, network)
+			},
 			UDPTimeout: udpTimeout,
 			Logger:     log.New(internal.NewTZStampWriter(os.Stderr), "socks5: ", 0),
 		})
@@ -292,6 +296,20 @@ var socksCmd = &cobra.Command{
 			return
 		}
 	},
+}
+
+// listenTunnelUDP opens an upstream UDP socket for network ("udp4" or "udp6") bound
+// to the configured tunnel address of that family. The netstack takes the wildcard
+// address (0.0.0.0 or ::) as an explicit local address, and gVisor then fails every
+// send with "network is unreachable" because no interface holds the wildcard.
+func listenTunnelUDP(tunNet *netstack.Net, localAddresses []netip.Addr, network string) (net.PacketConn, error) {
+	want6 := network == "udp6"
+	for _, a := range localAddresses {
+		if a.Unmap().Is4() != want6 {
+			return tunNet.ListenUDPAddrPort(netip.AddrPortFrom(a, 0))
+		}
+	}
+	return nil, fmt.Errorf("no tunnel %s address configured", network)
 }
 
 func init() {
